@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { Activity, AudioLines, Check, ChevronDown, Clapperboard, Clock3, Download, FileVideo, Gauge, HardDrive, LoaderCircle, Moon, Play, ShieldCheck, Sparkles, Sun, X } from "lucide-react";
 
-const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4100";
+const API = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 type MediaStream = { index: number; codec_type: string; codec_name?: string; width?: number; height?: number; fps?: number; channels?: number; sample_rate?: string; bit_rate?: string };
 type Quality = { streamIndex?: number | null; formatId?: string | null; label: string; width: number; height: number; videoCodec: string; fps: number | null; audio: boolean; estimatedSize: number | null; formatNote?: string; ext?: string; protocol?: string };
 type Analysis = { title: string; thumbnail?: string | null; duration: number | null; format: string; size: number | null; streams: MediaStream[]; resolutions: Quality[]; hasAudio: boolean; hasVideo: boolean; live: boolean; sourceType: string; extractor?: string; mediaId?: string | null; };
@@ -100,7 +100,7 @@ export default function Home() {
       const disposition = r.headers.get("content-disposition") || "";
       const match = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
       const name = match?.[1] ? decodeURIComponent(match[1].replace(/"$/g, "")) : `${safeTitle}.mkv`;
-      let chunks: Uint8Array[] = [];
+      const chunks: Uint8Array[] = [];
       let received = 0;
       setStatus(writer ? "Streaming directly to your selected file…" : "Downloading…");
       try {
