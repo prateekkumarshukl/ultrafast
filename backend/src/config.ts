@@ -3,8 +3,9 @@ import dotenv from "dotenv";
 // Backend workspace runs from /backend; load the generated project-root .env.
 dotenv.config({ path: path.resolve(process.cwd(), "../.env") });
 export const config = {
-  port: Number(process.env.PORT || 4100),
-  host: process.env.HOST || "0.0.0.0",
+  // BACKEND_PORT is separate from Render's public PORT used by Next.js.
+  port: Number(process.env.BACKEND_PORT || process.env.PORT || 4100),
+  host: process.env.BACKEND_HOST || process.env.HOST || "0.0.0.0",
   frontendOrigin: process.env.FRONTEND_ORIGIN || "http://localhost:3000",
   ffmpeg: process.env.FFMPEG_PATH || "ffmpeg",
   ffprobe: process.env.FFPROBE_PATH || "ffprobe",
