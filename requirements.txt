@@ -1,0 +1,2 @@
+# Python 3.11+ required. The default extra installs yt-dlp-ejs.
+yt-dlp[default]>=2025.11.12

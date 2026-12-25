@@ -1,0 +1,15 @@
+ULTRAFAST 8K DOWNLOADER — QUICK START (WINDOWS)
+
+1. Extract this ZIP into a writable folder.
+2. Double-click INSTALL.bat and wait for installation to complete.
+3. Double-click START.bat.
+4. Open http://localhost:3000 in your browser.
+
+INSTALL.bat downloads Node.js, FFmpeg/FFprobe, Python, yt-dlp and npm
+dependencies into this project folder (.tools and node_modules). No global
+PATH changes or manual environment-variable setup are required.
+
+Keep the START.bat terminal window open while using the website.
+Press Ctrl+C in that window to stop the server.
+
+An internet connection is required for the initial installation.

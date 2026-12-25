@@ -1,0 +1,23 @@
+services:
+  ultrafast:
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:4100}
+    ports:
+      - "3000:3000"
+      - "4100:4100"
+    environment:
+      PORT: 4100
+      HOST: 0.0.0.0
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:4100}
+      TEMP_DIR: /app/tmp
+      MAX_FILE_SIZE_BYTES: 21474836480
+      MAX_JOB_SECONDS: 7200
+      MAX_CONCURRENT_JOBS: 2
+    volumes:
+      - temp-media:/app/tmp
+    restart: unless-stopped
+volumes:
+  temp-media:
