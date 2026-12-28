@@ -22,7 +22,8 @@ import {
   X,
 } from "lucide-react";
 
-const API = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+const API =
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4100";
 
 type MediaStream = {
   index: number;
@@ -67,60 +68,74 @@ type Analysis = {
   mediaId?: string | null;
 };
 
-type ApiError = {
+type DownloadJobResponse = {
+  jobId?: string;
   error?: string;
+  message?: string;
 };
 
-type SaveWritable = {
+type FileWriter = {
   write: (chunk: Uint8Array) => Promise<void>;
   close: () => Promise<void>;
   abort: () => Promise<void>;
 };
 
 type SaveFileHandle = {
-  createWritable: () => Promise<SaveWritable>;
+  createWritable: () => Promise<FileWriter>;
 };
 
-type SavePickerWindow = Window & {
-  showSaveFilePicker?: (options: {
-    suggestedName: string;
-  }) => Promise<SaveFileHandle>;
+type SaveFilePicker = (options: {
+  suggestedName: string;
+}) => Promise<SaveFileHandle>;
+
+type WindowWithSavePicker = Window & {
+  showSaveFilePicker?: SaveFilePicker;
 };
 
-const prettyBytes = (n?: number | null): string => {
-  if (!n) return "Not reported";
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
 
-  return n > 1024 ** 3
-    ? `${(n / 1024 ** 3).toFixed(2)} GB`
-    : `${(n / 1024 ** 2).toFixed(1)} MB`;
-};
-
-const prettyTime = (n?: number | null): string => {
-  if (n == null) return "Live / unknown";
-
-  return `${Math.floor(n / 60)}:${String(
-    Math.floor(n % 60)
-  ).padStart(2, "0")}`;
-};
-
-async function readApiError(response: Response): Promise<string> {
-  try {
-    const data: unknown = await response.json();
-
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      "error" in data &&
-      typeof data.error === "string"
-    ) {
-      return data.error;
+function getErrorMessage(
+  value: unknown,
+  fallback: string
+): string {
+  if (isRecord(value)) {
+    if (typeof value.error === "string" && value.error.trim()) {
+      return value.error;
     }
-  } catch {
-    // Response did not contain valid JSON.
+
+    if (typeof value.message === "string" && value.message.trim()) {
+      return value.message;
+    }
   }
 
-  return "The request could not be completed.";
+  return fallback;
 }
+
+function isAnalysis(value: unknown): value is Analysis {
+  if (!isRecord(value)) return false;
+
+  return (
+    typeof value.title === "string" &&
+    Array.isArray(value.resolutions) &&
+    typeof value.hasAudio === "boolean" &&
+    typeof value.hasVideo === "boolean" &&
+    typeof value.sourceType === "string"
+  );
+}
+
+const prettyBytes = (n?: number | null) =>
+  !n
+    ? "Not reported"
+    : n > 1024 ** 3
+      ? `${(n / 1024 ** 3).toFixed(2)} GB`
+      : `${(n / 1024 ** 2).toFixed(1)} MB`;
+
+const prettyTime = (n?: number | null) =>
+  n == null
+    ? "Live / unknown"
+    : `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, "0")}`;
 
 export default function Home() {
   const [url, setUrl] = useState("");
@@ -131,19 +146,20 @@ export default function Home() {
   const [error, setError] = useState("");
   const [progress, setProgress] = useState(0);
   const [light, setLight] = useState(false);
-  const [controller, setController] =
-    useState<AbortController | null>(null);
+  const [controller, setController] = useState<AbortController | null>(null);
 
-  const best = useMemo(() => {
-    if (!analysis?.resolutions.length) return null;
-
-    return analysis.resolutions.reduce((a, b) =>
-      a.height >= b.height ? a : b
-    );
-  }, [analysis]);
+  const best = useMemo(
+    () =>
+      analysis?.resolutions.length
+        ? analysis.resolutions.reduce((a, b) =>
+            a.height >= b.height ? a : b
+          )
+        : null,
+    [analysis]
+  );
 
   async function analyze() {
-    if (!url.trim() || busy) return;
+    if (!url.trim()) return;
 
     setError("");
     setStatus("");
@@ -157,20 +173,22 @@ export default function Home() {
         headers: {
           "content-type": "application/json",
         },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url: url.trim() }),
       });
 
+      const data: unknown = await response.json().catch(() => null);
+
       if (!response.ok) {
-        throw new Error(await readApiError(response));
+        throw new Error(
+          getErrorMessage(
+            data,
+            "Could not analyze this media."
+          )
+        );
       }
 
-      const data: Analysis = await response.json();
-
-      if (
-        !Array.isArray(data.resolutions) ||
-        typeof data.title !== "string"
-      ) {
-        throw new Error("Invalid media analysis response.");
+      if (!isAnalysis(data)) {
+        throw new Error("The analysis API returned an invalid response.");
       }
 
       setAnalysis(data);
@@ -186,44 +204,53 @@ export default function Home() {
   }
 
   async function downloadMedia() {
-    if (!analysis || selected < 0 || busy) return;
+    if (
+      !analysis ||
+      selected < 0 ||
+      !analysis.resolutions[selected]
+    ) {
+      return;
+    }
 
-    const pickerWindow = window as SavePickerWindow;
+    const pickerWindow = window as WindowWithSavePicker;
 
-    const safeTitle =
-      (analysis.title || "ultrafast-media")
-        .replace(/[<>:"/\\|?*\u0000-\u001F]/g, "_")
-        .replace(/[. ]+$/g, "")
-        .slice(0, 100) || "ultrafast-media";
+    const safeTitle = (analysis.title || "ultrafast-media")
+      .replace(/[<>:"/\\|?*\u0000-\u001F]/g, "_")
+      .replace(/[. ]+$/g, "")
+      .slice(0, 100) || "ultrafast-media";
 
-    let saveHandlePromise:
-      | Promise<SaveFileHandle>
-      | null = null;
+    const quality = analysis.resolutions[selected];
+    const qualitySuffix = quality.height
+      ? `_${quality.height}p`
+      : "";
+
+    const suggestedName = `${safeTitle}${qualitySuffix}.mkv`;
+
+    let saveHandlePromise: Promise<SaveFileHandle> | null = null;
 
     if (pickerWindow.showSaveFilePicker) {
       try {
-        const suggestedExt = analysis.format
-          ?.toLowerCase()
-          .includes("mp4")
-          ? "mp4"
-          : "mkv";
-
+        // Open the save picker synchronously from the user click.
         saveHandlePromise = pickerWindow.showSaveFilePicker({
-          suggestedName: `${safeTitle}.${suggestedExt}`,
+          suggestedName,
         });
       } catch (pickerError: unknown) {
-        console.warn("Save picker unavailable.", pickerError);
+        console.warn(
+          "Save picker could not be opened; using the browser download manager.",
+          pickerError
+        );
       }
     }
 
     const abort = new AbortController();
+
     setController(abort);
     setBusy(true);
     setError("");
     setProgress(0);
-    setStatus("Preparing original streams…");
+    setStatus("Preparing a direct media stream…");
 
-    let writer: SaveWritable | null = null;
+    let writer: FileWriter | null = null;
 
     try {
       if (saveHandlePromise) {
@@ -231,9 +258,7 @@ export default function Home() {
         writer = await handle.createWritable();
       }
 
-      const quality = analysis.resolutions[selected];
-
-      const response = await fetch(`${API}/api/download`, {
+      const createResponse = await fetch(`${API}/api/download`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -249,121 +274,148 @@ export default function Home() {
         signal: abort.signal,
       });
 
-      if (!response.ok) {
-        throw new Error(await readApiError(response));
-      }
+      const createText = await createResponse.text();
 
-      const total = Number(
-        response.headers.get("content-length") || 0
-      );
+      let created: unknown = {};
 
-      const reader = response.body?.getReader();
-
-      if (!reader) {
+      try {
+        created = createText
+          ? (JSON.parse(createText) as unknown)
+          : {};
+      } catch {
         throw new Error(
-          "Streaming downloads are not supported by this browser."
+          `Download API returned invalid JSON (HTTP ${createResponse.status}): ${
+            createText.slice(0, 240) || "empty response"
+          }`
         );
       }
 
-      const disposition =
-        response.headers.get("content-disposition") || "";
+      const jobId =
+        isRecord(created) && typeof created.jobId === "string"
+          ? created.jobId
+          : null;
 
-      const match = disposition.match(
-        /filename\*?=(?:UTF-8''|")?([^";]+)/i
-      );
-
-      let name = `${safeTitle}.mkv`;
-
-      if (match?.[1]) {
-        try {
-          name = decodeURIComponent(
-            match[1].replace(/"$/g, "")
-          );
-        } catch {
-          name = `${safeTitle}.mkv`;
-        }
+      if (!createResponse.ok || !jobId) {
+        throw new Error(
+          getErrorMessage(
+            created,
+            `Could not create the download job (HTTP ${createResponse.status}).`
+          )
+        );
       }
 
-      const chunks: BlobPart[] = [];
-      let received = 0;
+      const fileUrl =
+        `${API}/api/download/${encodeURIComponent(jobId)}/file`;
 
-      setStatus(
-        writer
-          ? "Streaming directly to your selected file…"
-          : "Downloading…"
-      );
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-
-          if (done) break;
-
-          if (writer) {
-            await writer.write(value);
-          } else {
-            chunks.push(new Uint8Array(value));
-          }
-
-          received += value.length;
-
-          if (total > 0) {
-            setProgress(
-              Math.min(
-                99,
-                Math.round((received / total) * 100)
-              )
-            );
-          }
-        }
-
-        if (writer) {
-          await writer.close();
-          writer = null;
-        }
-      } catch (streamError: unknown) {
-        await reader.cancel().catch(() => undefined);
-
-        if (writer) {
-          await writer.abort().catch(() => undefined);
-          writer = null;
-        }
-
-        throw streamError;
-      }
-
-      if (!saveHandlePromise) {
-        const blob = new Blob(chunks, {
-          type:
-            response.headers.get("content-type") ||
-            "video/x-matroska",
-        });
-
-        const objectUrl = URL.createObjectURL(blob);
+      if (!writer) {
+        // The browser's native download manager consumes the HTTP
+        // response directly. No JavaScript Blob or full-file buffer
+        // is created.
         const link = document.createElement("a");
 
-        link.href = objectUrl;
-        link.download = name;
+        link.href = fileUrl;
+        link.download = suggestedName;
 
         document.body.appendChild(link);
         link.click();
         link.remove();
 
-        window.setTimeout(
-          () => URL.revokeObjectURL(objectUrl),
-          60000
+        setStatus(
+          "Streaming directly to your browser's download manager. No server-side video file is created."
+        );
+
+        return;
+      }
+
+      // File System Access path: read the response incrementally
+      // and write each received chunk directly to the chosen file.
+      const response = await fetch(fileUrl, {
+        method: "GET",
+        cache: "no-store",
+        signal: abort.signal,
+      });
+
+      if (!response.ok) {
+        const detail: unknown = await response
+          .json()
+          .catch(() => null);
+
+        throw new Error(
+          getErrorMessage(
+            detail,
+            `Media stream failed (HTTP ${response.status}).`
+          )
         );
       }
 
+      if (!response.body) {
+        throw new Error(
+          "The browser did not provide a readable media stream."
+        );
+      }
+
+      const reader = response.body.getReader();
+
+      const estimatedBytes = Number(
+        quality.estimatedSize || analysis.size || 0
+      );
+
+      let receivedBytes = 0;
+
+      setStatus(
+        "Receiving media stream directly from the backend…"
+      );
+
+      try {
+        while (true) {
+          if (abort.signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+
+          const { done, value } = await reader.read();
+
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+
+          await writer.write(value);
+          receivedBytes += value.byteLength;
+
+          if (estimatedBytes > 0) {
+            setProgress(
+              Math.min(
+                99,
+                Math.floor(
+                  (receivedBytes / estimatedBytes) * 100
+                )
+              )
+            );
+          }
+
+          setStatus(
+            `Streaming directly to your device · ${prettyBytes(receivedBytes)} received`
+          );
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      await writer.close();
+      writer = null;
+
       setProgress(100);
-      setStatus("Download completed successfully.");
+
+      setStatus(
+        `Download completed successfully · ${prettyBytes(receivedBytes)} saved directly to your device.`
+      );
     } catch (e: unknown) {
       if (writer) {
         await writer.abort().catch(() => undefined);
       }
 
       if (e instanceof Error && e.name === "AbortError") {
-        setStatus("Download cancelled.");
+        setStatus(
+          "Download cancelled. The backend stream was stopped."
+        );
       } else {
         setError(
           e instanceof Error ? e.message : "Download failed."
@@ -398,6 +450,7 @@ export default function Home() {
             <span className="grid h-9 w-9 place-items-center rounded-xl bg-mint text-slate-950">
               <Clapperboard size={20} />
             </span>
+
             <span>
               ultrafast<span className="text-mint">.</span>
             </span>
@@ -464,13 +517,19 @@ export default function Home() {
                   light ? "bg-slate-100" : "bg-black/20"
                 }`}
               >
-                <Play size={18} className="shrink-0 text-mint" />
+                <Play
+                  size={18}
+                  className="shrink-0 text-mint"
+                />
+
                 <input
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
-                  onKeyDown={(e) =>
-                    e.key === "Enter" && !busy && analyze()
-                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !busy) {
+                      void analyze();
+                    }
+                  }}
                   placeholder="Paste a YouTube, direct media, HLS or DASH URL…"
                   className="h-14 w-full min-w-0 bg-transparent text-sm outline-none placeholder:opacity-40"
                   aria-label="Media URL"
@@ -479,11 +538,14 @@ export default function Home() {
 
               <button
                 disabled={busy || !url.trim()}
-                onClick={analyze}
+                onClick={() => void analyze()}
                 className="flex h-14 items-center justify-center gap-2 rounded-xl bg-mint px-7 font-semibold text-slate-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {busy && !analysis ? (
-                  <LoaderCircle className="animate-spin" size={18} />
+                  <LoaderCircle
+                    className="animate-spin"
+                    size={18}
+                  />
                 ) : (
                   <Activity size={18} />
                 )}
@@ -520,7 +582,9 @@ export default function Home() {
 
       {analysis && (
         <section className="mx-auto max-w-5xl px-5 pb-20">
-          <div className={`overflow-hidden rounded-3xl border ${panel}`}>
+          <div
+            className={`overflow-hidden rounded-3xl border ${panel}`}
+          >
             <div className="flex flex-col gap-5 border-b border-inherit p-6 md:flex-row md:items-center">
               <div className="grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-mint/10 text-mint">
                 <FileVideo size={34} />
@@ -570,6 +634,7 @@ export default function Home() {
                   <h3 className="font-semibold">
                     Available source quality
                   </h3>
+
                   <span className="text-xs opacity-50">
                     {analysis.resolutions.length} option(s)
                   </span>
@@ -592,8 +657,12 @@ export default function Home() {
                         <span className="font-semibold">
                           {q.label}
                         </span>
+
                         {selected === i && (
-                          <Check size={17} className="text-mint" />
+                          <Check
+                            size={17}
+                            className="text-mint"
+                          />
                         )}
                       </div>
 
@@ -623,8 +692,9 @@ export default function Home() {
 
                 {!analysis.resolutions.length && (
                   <p className="rounded-xl bg-amber-500/10 p-4 text-sm text-amber-300">
-                    No video stream was detected. Check that the URL
-                    points to a supported media file or manifest.
+                    No video stream was detected. Check that the
+                    URL points to a supported media file or
+                    manifest.
                   </p>
                 )}
               </div>
@@ -655,13 +725,13 @@ export default function Home() {
 
                 <div className="space-y-3 text-xs">
                   <div className="flex justify-between">
-                    <span className="opacity-60">Container</span>
-                    <b>{analysis.format.toUpperCase() || "Auto"}</b>
+                    <span className="opacity-60">Output</span>
+                    <b>MKV stream</b>
                   </div>
 
                   <div className="flex justify-between">
                     <span className="opacity-60">Processing</span>
-                    <b>Stream copy</b>
+                    <b>Diskless stream copy</b>
                   </div>
 
                   <div className="flex justify-between">
@@ -676,7 +746,7 @@ export default function Home() {
                     selected < 0 ||
                     !analysis.resolutions.length
                   }
-                  onClick={downloadMedia}
+                  onClick={() => void downloadMedia()}
                   className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-mint py-3.5 font-semibold text-slate-950 disabled:opacity-50"
                 >
                   <Download size={17} />
@@ -709,9 +779,10 @@ export default function Home() {
                 )}
 
                 <p className="mt-4 text-[11px] leading-5 opacity-50">
-                  Large files are streamed through the server
-                  fallback and buffered by this browser download UI.
-                  Use a capable desktop for very large 8K media.
+                  FFmpeg streams the final media directly to your
+                  device. The backend does not create a completed
+                  video file or temporary media copy. Interrupted
+                  streams must be restarted.
                 </p>
               </aside>
             </div>
@@ -727,12 +798,14 @@ export default function Home() {
           <p className="text-xs font-semibold uppercase tracking-[.2em] text-mint">
             Built for quality
           </p>
+
           <h2 className="mt-3 text-3xl font-semibold">
             Fast by design. Honest by default.
           </h2>
+
           <p className="mt-4 text-sm leading-6 opacity-60">
-            No artificial upscaling, no paid API dependency, and no
-            permanent media library.
+            No artificial upscaling, no paid API dependency, and
+            no permanent media library.
           </p>
         </div>
 
@@ -741,27 +814,31 @@ export default function Home() {
             {
               icon: <Gauge />,
               title: "Stream copy first",
-              body: "Avoid expensive re-encoding. Compatible media streams are muxed without changing the original quality.",
+              body: "Avoid expensive re-encoding. Compatible YouTube, direct-file and manifest streams are muxed without changing the original quality.",
             },
             {
               icon: <ShieldCheck />,
-              title: "Privacy-conscious",
-              body: "Temporary processing files expire automatically. URLs are checked against private-network targets.",
+              title: "Diskless processing",
+              body: "The backend does not create a completed video file or temporary media copy. Only small job metadata is kept in memory.",
             },
             {
               icon: <AudioLines />,
               title: "Audio included",
-              body: "Separate video and audio formats are muxed into one playable output where supported.",
+              body: "Separate YouTube video/audio formats and accessible manifest tracks are muxed into one playable output where supported.",
             },
-          ].map((x) => (
+          ].map((item) => (
             <div
-              key={x.title}
+              key={item.title}
               className={`rounded-2xl border p-6 ${panel}`}
             >
-              <div className="mb-4 text-mint">{x.icon}</div>
-              <h3 className="font-semibold">{x.title}</h3>
+              <div className="mb-4 text-mint">
+                {item.icon}
+              </div>
+
+              <h3 className="font-semibold">{item.title}</h3>
+
               <p className="mt-2 text-sm leading-6 opacity-60">
-                {x.body}
+                {item.body}
               </p>
             </div>
           ))}
@@ -798,16 +875,18 @@ export default function Home() {
                 "Download one file",
                 "FFmpeg copies compatible audio/video streams into a suitable container.",
               ],
-            ].map((s) => (
-              <div key={s[0]}>
+            ].map((step) => (
+              <div key={step[0]}>
                 <span className="text-sm font-semibold text-mint">
-                  {s[0]}
+                  {step[0]}
                 </span>
+
                 <h3 className="mt-3 text-lg font-semibold">
-                  {s[1]}
+                  {step[1]}
                 </h3>
+
                 <p className="mt-2 text-sm leading-6 opacity-60">
-                  {s[2]}
+                  {step[2]}
                 </p>
               </div>
             ))}
@@ -834,24 +913,25 @@ export default function Home() {
               "It can preserve 8K when the source exposes an 8K stream and your server, network, browser, and storage can handle it. No upscaling is performed.",
             ],
             [
-              "Are files stored permanently?",
-              "No. Server-side temporary files are deleted after streaming or by the cleanup task. The server still temporarily handles the media.",
+              "Are video files stored on the backend?",
+              "No. FFmpeg writes the final media to the HTTP response stream. The backend keeps only small in-memory job metadata and does not create a temporary or completed video file.",
             ],
             [
               "Can I record a livestream?",
-              "The backend can process accessible live HLS/DASH inputs, but recording duration, playlist behavior, encryption, and source permissions vary.",
+              "The backend can stream accessible live HLS/DASH inputs, but recording duration, playlist behavior, encryption, and source permissions vary. Cancelling or disconnecting the browser stops the FFmpeg stream.",
             ],
-          ].map(([q, a]) => (
+          ].map(([question, answer]) => (
             <details
-              key={q}
+              key={question}
               className={`rounded-xl border p-4 ${panel}`}
             >
               <summary className="flex cursor-pointer list-none items-center justify-between gap-3 font-medium">
-                {q}
+                {question}
                 <ChevronDown size={16} />
               </summary>
+
               <p className="mt-3 text-sm leading-6 opacity-60">
-                {a}
+                {answer}
               </p>
             </details>
           ))}
